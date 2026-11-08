@@ -11,7 +11,7 @@ client = redis.Redis(
 )
 
 REQUEST_STREAM = "papers:search_requests"
-RESULT_STREAM = "papers:search_results"
+RESULT_STREAM = "papers:completed"
 
 
 def main():
@@ -30,7 +30,7 @@ def main():
 
     print(f"[QUERY] Published request: {query}")
     print(f"[QUERY] Request ID: {request_id}")
-    print("[QUERY] Waiting for Search Service...")
+    print("[QUERY] Waiting for completed results...")
 
     # Wait for a matching response
     while True:
