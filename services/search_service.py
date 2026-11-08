@@ -9,7 +9,7 @@ client = redis.Redis(
 )
 
 REQUEST_STREAM = "papers:search_requests"
-RESULT_STREAM = "papers:search_results"
+RESULT_STREAM = "papers:retrieved"
 GROUP = "search-workers"
 CONSUMER = "search-worker-1"
 
@@ -65,6 +65,7 @@ while True:
             # Publish results
             client.xadd(RESULT_STREAM, {
                 "request_id": request_id,
+                "query": query,
                 "papers": json.dumps(papers)
             })
 
