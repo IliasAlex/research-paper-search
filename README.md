@@ -67,3 +67,118 @@ container restarts.
 
 This configuration is intended for local development.
 Database authentication is not enabled.
+
+## Distributed Deployment
+
+The application supports deployment across multiple physical computers through configurable Redis connection parameters.
+
+### Environment Variables
+
+| Variable | Default | Description |
+|---|---|---|
+| `REDIS_HOST` | `127.0.0.1` | Redis server address |
+| `REDIS_PORT` | `6379` | Redis server port |
+| `REDIS_PASSWORD` | None | Optional Redis authentication |
+| `MONGO_URI` | `mongodb://127.0.0.1:27017` | MongoDB connection URI |
+
+### Two-Node Deployment
+
+The distributed deployment was tested using two physical computers running Windows and Ubuntu WSL.
+
+Node 1 hosts:
+
+- NGINX
+- FastAPI Query Service
+- Redis Pub/Sub
+- MongoDB
+- Search Service
+
+Node 2 hosts:
+
+- Ranking Service
+- Summarization Service
+- HTTP client
+
+### Secure Network Communication
+
+An SSH tunnel provides encrypted communication between the two computers without directly exposing Redis or MongoDB ports to the local network.
+
+The SSH server must be configured on Node 1 with an authorized SSH account and appropriate port-forwarding permissions.
+
+From Node 2, establish the tunnel:
+
+```bash
+ssh -N \
+  -i ~/.ssh/distributed_systems \
+  -o IdentitiesOnly=yes \
+  -o ExitOnForwardFailure=yes \
+  -o ServerAliveInterval=30 \
+  -L 127.0.0.1:6380:127.0.0.1:6379 \
+  -L 127.0.0.1:8080:127.0.0.1:80 \
+  ds-tunnel@NODE_1_IP
+```
+
+Start the Ranking Service on Node 2:
+
+```bash
+REDIS_HOST=127.0.0.1 REDIS_PORT=6380 \
+python services/ranking_service.py
+```
+
+Start the Summarization Service on Node 2:
+
+```bash
+REDIS_HOST=127.0.0.1 REDIS_PORT=6380 \
+python services/summarization_service.py
+```
+
+Only one instance of each processing service should subscribe to the shared broker.
+
+Verify remote Redis connectivity:
+
+```bash
+redis-cli -p 6380 ping
+```
+
+Verify remote API connectivity:
+
+```bash
+curl http://127.0.0.1:8080/health
+```
+
+Submit a distributed search request:
+
+```bash
+curl -X POST http://127.0.0.1:8080/search \
+  -H "Content-Type: application/json" \
+  -d '{"query":"audio enhancement"}'
+```
+
+Retrieve the results using the generated request ID:
+
+```bash
+curl http://127.0.0.1:8080/search/REQUEST_ID
+```
+
+### Integration Testing
+
+The following scenarios were successfully tested:
+
+- Single-node and two-node deployments.
+- Asynchronous communication between remote microservices.
+- Ten concurrent search requests.
+- Unique request IDs and correct result correlation.
+- Persistent storage in MongoDB.
+- Partial processing service failure.
+- Independent service restart and recovery.
+- Availability of previously completed results after service failure.
+
+### Known Limitations
+
+Redis Pub/Sub provides at-most-once message delivery. Messages published while a subscriber is disconnected are not retained.
+
+Restarting an unavailable processing service allows new requests to be processed but does not automatically recover previously interrupted requests.
+
+Redis and MongoDB remain centralized components and represent single points of failure.
+
+Additional reliability mechanisms will be addressed in a subsequent development milestone.
