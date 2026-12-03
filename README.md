@@ -182,3 +182,13 @@ Restarting an unavailable processing service allows new requests to be processed
 Redis and MongoDB remain centralized components and represent single points of failure.
 
 Additional reliability mechanisms will be addressed in a subsequent development milestone.
+
+## Academic Paper Retrieval
+
+The project uses arXiv as the initial academic paper provider.
+
+- [Academic API Selection](docs/api_selection.md)
+- [Common Research Paper Schema](docs/paper_schema.md)
+
+The integration of real research paper retrieval is part of
+Milestone 3.
