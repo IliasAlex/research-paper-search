@@ -8,10 +8,21 @@ from contextlib import asynccontextmanager, suppress
 
 import redis.asyncio as redis
 from redis.exceptions import RedisError
+from pymongo.errors import PyMongoError
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+
+from database.mongodb import (
+    connect_db,
+    close_db,
+    ping_db,
+    create_job,
+    complete_job,
+    get_job,
+    fail_job
+)
 
 
 client = redis.Redis(
@@ -30,12 +41,8 @@ class SearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=500)
 
 
-def job_key(request_id):
-    return f"papers:job:{request_id}"
-
-
 async def consume_results(pubsub):
-    """Receive completed results through Redis Pub/Sub."""
+    """Receive completed results and store them in MongoDB."""
 
     while True:
         try:
@@ -54,32 +61,23 @@ async def consume_results(pubsub):
                 data = json.loads(message["data"])
 
                 request_id = data["request_id"]
-                key = job_key(request_id)
-
-                existing = await client.get(key)
-
-                # Ignore results belonging to CLI requests.
-                if existing is None:
-                    continue
-
                 papers = data["papers"]
+
+                if not isinstance(request_id, str):
+                    raise ValueError("Invalid request ID")
 
                 if not isinstance(papers, list):
                     raise ValueError("Invalid paper list")
 
-                job = json.loads(existing)
-
-                result = {
-                    "request_id": request_id,
-                    "query": job["query"],
-                    "status": "completed",
-                    "papers": papers
-                }
-
-                await client.set(
-                    key,
-                    json.dumps(result)
+                # Update the corresponding MongoDB document.
+                updated = await complete_job(
+                    request_id,
+                    papers
                 )
+
+                # CLI requests are not stored in MongoDB.
+                if not updated:
+                    continue
 
                 logger.info(
                     "[API] Completed request %s",
@@ -87,10 +85,20 @@ async def consume_results(pubsub):
                 )
 
             except (KeyError, ValueError, TypeError):
-                logger.exception("[API] Invalid result message")
+                logger.exception(
+                    "[API] Invalid result message"
+                )
+
+            except PyMongoError:
+                logger.exception(
+                    "[API] Failed to persist completed result"
+                )
 
         except RedisError:
-            logger.exception("[API] Redis communication error")
+            logger.exception(
+                "[API] Redis communication error"
+            )
+
             await asyncio.sleep(2)
 
 
@@ -110,16 +118,23 @@ async def confirm_subscription(pubsub):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize and close the Pub/Sub subscriber."""
+    """Initialize Redis and MongoDB connections."""
 
     try:
+        # Initialize MongoDB.
+        await connect_db()
+
+        logger.info("[API] MongoDB connected")
+
+        # Initialize Redis.
         await client.ping()
+
+        logger.info("[API] Redis connected")
 
         async with client.pubsub() as pubsub:
 
             await pubsub.subscribe(RESULT_CHANNEL)
 
-            # Confirm subscription before accepting HTTP requests.
             await asyncio.wait_for(
                 confirm_subscription(pubsub),
                 timeout=5
@@ -144,22 +159,38 @@ async def lifespan(app: FastAPI):
                     await task
 
     finally:
-        await client.aclose()
+        try:
+            await close_db()
+        finally:
+            await client.aclose()
 
 
 app = FastAPI(
     title="Research Paper Search API",
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan
 )
 
 
 @app.exception_handler(RedisError)
-async def redis_error_handler(request: Request, exc: RedisError):
-
+async def redis_error_handler(
+    request: Request,
+    exc: RedisError
+):
     return JSONResponse(
         status_code=503,
         content={"detail": "Redis is unavailable"}
+    )
+
+
+@app.exception_handler(PyMongoError)
+async def mongodb_error_handler(
+    request: Request,
+    exc: PyMongoError
+):
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "MongoDB is unavailable"}
     )
 
 
@@ -168,9 +199,16 @@ async def health():
 
     await client.ping()
 
+    if not await ping_db():
+        raise HTTPException(
+            status_code=503,
+            detail="MongoDB is unavailable"
+        )
+
     return {
         "status": "healthy",
-        "redis": "connected"
+        "redis": "connected",
+        "mongodb": "connected"
     }
 
 
@@ -187,40 +225,47 @@ async def submit_search(request: SearchRequest):
 
     request_id = str(uuid.uuid4())
 
-    job = {
-        "request_id": request_id,
-        "query": query,
-        "status": "pending",
-        "papers": []
-    }
+    # Persist the pending job before publishing.
+    await create_job(request_id, query)
 
     message = {
         "request_id": request_id,
         "query": query
     }
 
-    # Store the pending job before publishing the request.
-    async with client.pipeline(transaction=True) as pipe:
-
-        pipe.set(
-            job_key(request_id),
-            json.dumps(job)
-        )
-
-        pipe.publish(
+    try:
+        subscribers = await client.publish(
             REQUEST_CHANNEL,
             json.dumps(message)
         )
 
-        _, subscribers = await pipe.execute()
+    except RedisError:
+        # Publication may or may not have succeeded.
+        # Keep the job pending rather than incorrectly
+        # marking it as failed.
 
-    if subscribers == 0:
-
-        await client.delete(job_key(request_id))
+        logger.exception(
+            "[API] Uncertain publication for request %s",
+            request_id
+        )
 
         raise HTTPException(
             status_code=503,
-            detail="Search Service is unavailable"
+            detail="Redis publication failed",
+            headers={"X-Request-ID": request_id}
+        )
+
+    if subscribers == 0:
+
+        await fail_job(
+            request_id,
+            "Search Service is unavailable"
+        )
+
+        raise HTTPException(
+            status_code=503,
+            detail="Search Service is unavailable",
+            headers={"X-Request-ID": request_id}
         )
 
     logger.info(
@@ -237,12 +282,12 @@ async def submit_search(request: SearchRequest):
 @app.get("/search/{request_id}")
 async def get_results(request_id: str):
 
-    result = await client.get(job_key(request_id))
+    job = await get_job(request_id)
 
-    if result is None:
+    if job is None:
         raise HTTPException(
             status_code=404,
             detail="Request not found"
         )
 
-    return json.loads(result)
+    return job

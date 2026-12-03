@@ -129,3 +129,23 @@ async def get_job(request_id):
         {"request_id": request_id},
         {"_id": 0}
     )
+
+async def fail_job(request_id, error):
+    """Mark a pending search request as failed."""
+
+    collection = get_collection()
+
+    result = await collection.update_one(
+        {
+            "request_id": request_id,
+            "status": "pending"
+        },
+        {
+            "$set": {
+                "status": "failed",
+                "error": error
+            }
+        }
+    )
+
+    return result.matched_count > 0
