@@ -211,6 +211,7 @@ pipeline.
 - [Academic API Selection](docs/api_selection.md)
 - [Common Research Paper Schema](docs/paper_schema.md)
 - [arXiv Integration](docs/arxiv_integration.md)
+- [Metadata Normalization and Deduplication](docs/metadata_normalization.md)
 
 ### Automated Tests
 

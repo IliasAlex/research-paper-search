@@ -8,6 +8,13 @@ import xml.etree.ElementTree as ET
 
 from datetime import date
 
+from providers.paper_normalization import (
+    normalize_text,
+    normalize_doi,
+    normalize_string_list,
+    deduplicate_papers
+)
+
 
 ARXIV_API_URL = "https://export.arxiv.org/api/query"
 
@@ -28,12 +35,6 @@ _next_request_time = 0.0
 class ArxivProviderError(Exception):
     """Raised when arXiv retrieval fails."""
     pass
-
-
-def normalize_text(value):
-    """Remove unnecessary whitespace."""
-
-    return " ".join((value or "").split())
 
 
 def extract_date(value):
@@ -119,11 +120,15 @@ def parse_entry(entry):
         if term:
             categories.append(term)
 
-    doi = normalize_text(
+    doi = normalize_doi(
         entry.findtext("arxiv:doi", "", NAMESPACES)
-    ) or None
+    )
 
-    paper_url = f"https://arxiv.org/abs/{arxiv_id}"
+    versioned_id = urllib.parse.urlsplit(
+        raw_id
+    ).path[len("/abs/"):]
+
+    paper_url = f"https://arxiv.org/abs/{versioned_id}"
     pdf_url = None
 
     for link in entry.findall("atom:link", NAMESPACES):
@@ -155,14 +160,14 @@ def parse_entry(entry):
         "source": "arxiv",
         "title": title,
         "abstract": abstract,
-        "authors": authors,
+        "authors": normalize_string_list(authors),
         "published": published,
         "updated": updated,
         "year": int(published[:4]) if published else None,
         "url": paper_url,
         "pdf_url": pdf_url,
         "doi": doi,
-        "categories": categories
+        "categories": normalize_string_list(categories)
     }
 
 
@@ -210,7 +215,7 @@ def parse_response(xml_data):
             "arXiv returned entries without usable paper metadata."
         )
 
-    return papers
+    return deduplicate_papers(papers)
 
 
 def build_query(query):
