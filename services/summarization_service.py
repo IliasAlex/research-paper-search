@@ -1,5 +1,6 @@
 
 import json
+
 import redis
 
 client = redis.Redis(
@@ -8,15 +9,13 @@ client = redis.Redis(
     decode_responses=True
 )
 
-INPUT_STREAM = "papers:ranked"
-OUTPUT_STREAM = "papers:completed"
-
-GROUP = "summarization-workers"
-CONSUMER = "summarization-worker-1"
+INPUT_CHANNEL = "papers:ranked"
+OUTPUT_CHANNEL = "papers:completed"
 
 
 def summarize_paper(paper):
     """Generate a simple summary from the abstract."""
+
     abstract = paper.get("abstract", "")
 
     if not abstract:
@@ -32,6 +31,7 @@ def summarize_paper(paper):
 
 def summarize_papers(papers):
     """Add summaries without changing ranking or scores."""
+
     for paper in papers:
         paper["summary"] = summarize_paper(paper)
 
@@ -39,58 +39,67 @@ def summarize_papers(papers):
 
 
 def main():
+
+    client.ping()
+
     try:
-        client.xgroup_create(
-            INPUT_STREAM,
-            GROUP,
-            id="0",
-            mkstream=True
-        )
-    except redis.exceptions.ResponseError as e:
-        if "BUSYGROUP" not in str(e):
-            raise
+        with client.pubsub() as pubsub:
 
-    print("[SUMMARY] Service started. Waiting for ranked papers...")
+            pubsub.subscribe(INPUT_CHANNEL)
 
-    while True:
-        events = client.xreadgroup(
-            GROUP,
-            CONSUMER,
-            {INPUT_STREAM: ">"},
-            count=1,
-            block=5000
-        )
+            for message in pubsub.listen():
 
-        for stream, messages in events:
-            for message_id, data in messages:
+                if message["type"] == "subscribe":
+                    print(
+                        f"[SUMMARY] Subscribed to {INPUT_CHANNEL}",
+                        flush=True
+                    )
+                    continue
+
+                if message["type"] != "message":
+                    continue
+
                 try:
+                    data = json.loads(message["data"])
+
                     request_id = data["request_id"]
                     query = data["query"]
-                    papers = json.loads(data["papers"])
+                    papers = data["papers"]
 
                     print(f"[SUMMARY] Processing query: {query}")
+                    print(f"[SUMMARY] Request ID: {request_id}")
 
                     completed_papers = summarize_papers(papers)
 
-                    client.xadd(OUTPUT_STREAM, {
+                    result = {
                         "request_id": request_id,
                         "query": query,
-                        "papers": json.dumps(completed_papers)
-                    })
+                        "papers": completed_papers
+                    }
 
-                    client.xack(
-                        INPUT_STREAM,
-                        GROUP,
-                        message_id
+                    subscribers = client.publish(
+                        OUTPUT_CHANNEL,
+                        json.dumps(result)
                     )
 
                     print(
-                        f"[SUMMARY] Published "
-                        f"{len(completed_papers)} summarized papers."
+                        f"[SUMMARY] Published {len(completed_papers)} "
+                        f"summarized papers to {OUTPUT_CHANNEL}"
                     )
 
-                except Exception as e:
-                    print(f"[SUMMARY] Error: {e}")
+                    print(f"[SUMMARY] Subscribers: {subscribers}")
+
+                    if subscribers == 0:
+                        print("[SUMMARY] Warning: No active subscribers")
+
+                except (KeyError, ValueError, TypeError) as e:
+                    print(f"[SUMMARY] Invalid message: {e}")
+
+    except KeyboardInterrupt:
+        print("\n[SUMMARY] Service stopped.")
+
+    finally:
+        client.close()
 
 
 if __name__ == "__main__":

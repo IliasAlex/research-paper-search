@@ -7,7 +7,7 @@ import uuid
 from contextlib import asynccontextmanager, suppress
 
 import redis.asyncio as redis
-from redis.exceptions import RedisError, ResponseError
+from redis.exceptions import RedisError
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -20,11 +20,8 @@ client = redis.Redis(
     decode_responses=True
 )
 
-REQUEST_STREAM = "papers:search_requests"
-RESULT_STREAM = "papers:completed"
-
-GROUP = "query-api-workers"
-CONSUMER = "query-api-1"
+REQUEST_CHANNEL = "papers:search_requests"
+RESULT_CHANNEL = "papers:completed"
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -37,97 +34,116 @@ def job_key(request_id):
     return f"papers:job:{request_id}"
 
 
-async def consume_results():
-    """Receive completed results from the Redis pipeline."""
+async def consume_results(pubsub):
+    """Receive completed results through Redis Pub/Sub."""
 
     while True:
         try:
-            events = await client.xreadgroup(
-                GROUP,
-                CONSUMER,
-                {RESULT_STREAM: ">"},
-                count=10,
-                block=1000
+            message = await pubsub.get_message(
+                ignore_subscribe_messages=True,
+                timeout=1.0
             )
 
-            for stream, messages in events:
-                for message_id, data in messages:
+            if not message:
+                continue
 
-                    try:
-                        request_id = data["request_id"]
-                        key = job_key(request_id)
+            if message["type"] != "message":
+                continue
 
-                        existing = await client.get(key)
+            try:
+                data = json.loads(message["data"])
 
-                        # Ignore results from CLI requests or old tests.
-                        if existing is None:
-                            await client.xack(
-                                RESULT_STREAM, GROUP, message_id
-                            )
-                            continue
+                request_id = data["request_id"]
+                key = job_key(request_id)
 
-                        papers = json.loads(data["papers"])
+                existing = await client.get(key)
 
-                        if not isinstance(papers, list):
-                            raise ValueError("Invalid paper list")
+                # Ignore results belonging to CLI requests.
+                if existing is None:
+                    continue
 
-                        result = {
-                            "request_id": request_id,
-                            "query": json.loads(existing)["query"],
-                            "status": "completed",
-                            "papers": papers
-                        }
+                papers = data["papers"]
 
-                        # Store results and acknowledge the message.
-                        async with client.pipeline() as pipe:
-                            pipe.set(key, json.dumps(result))
-                            pipe.xack(
-                                RESULT_STREAM, GROUP, message_id
-                            )
-                            await pipe.execute()
+                if not isinstance(papers, list):
+                    raise ValueError("Invalid paper list")
 
-                        logger.info(
-                            "[API] Completed request %s",
-                            request_id
-                        )
+                job = json.loads(existing)
 
-                    except (KeyError, ValueError, TypeError):
-                        logger.exception("[API] Invalid result message")
+                result = {
+                    "request_id": request_id,
+                    "query": job["query"],
+                    "status": "completed",
+                    "papers": papers
+                }
+
+                await client.set(
+                    key,
+                    json.dumps(result)
+                )
+
+                logger.info(
+                    "[API] Completed request %s",
+                    request_id
+                )
+
+            except (KeyError, ValueError, TypeError):
+                logger.exception("[API] Invalid result message")
 
         except RedisError:
             logger.exception("[API] Redis communication error")
             await asyncio.sleep(2)
 
 
+async def confirm_subscription(pubsub):
+    """Wait until Redis confirms the subscription."""
+
+    while True:
+        message = await pubsub.get_message(timeout=1.0)
+
+        if (
+            message
+            and message["type"] == "subscribe"
+            and message["channel"] == RESULT_CHANNEL
+        ):
+            return
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Start and stop the background Redis consumer."""
-
-    await client.ping()
+    """Initialize and close the Pub/Sub subscriber."""
 
     try:
-        await client.xgroup_create(
-            RESULT_STREAM,
-            GROUP,
-            id="$",
-            mkstream=True
-        )
-    except ResponseError as e:
-        if "BUSYGROUP" not in str(e):
-            raise
+        await client.ping()
 
-    task = asyncio.create_task(consume_results())
+        async with client.pubsub() as pubsub:
 
-    logger.info("[API] Redis consumer started")
+            await pubsub.subscribe(RESULT_CHANNEL)
 
-    try:
-        yield
+            # Confirm subscription before accepting HTTP requests.
+            await asyncio.wait_for(
+                confirm_subscription(pubsub),
+                timeout=5
+            )
+
+            logger.info(
+                "[API] Subscribed to %s",
+                RESULT_CHANNEL
+            )
+
+            task = asyncio.create_task(
+                consume_results(pubsub)
+            )
+
+            try:
+                yield
+
+            finally:
+                task.cancel()
+
+                with suppress(asyncio.CancelledError):
+                    await task
+
     finally:
-        task.cancel()
-
-        with suppress(asyncio.CancelledError):
-            await task
-
         await client.aclose()
 
 
@@ -140,6 +156,7 @@ app = FastAPI(
 
 @app.exception_handler(RedisError)
 async def redis_error_handler(request: Request, exc: RedisError):
+
     return JSONResponse(
         status_code=503,
         content={"detail": "Redis is unavailable"}
@@ -148,6 +165,7 @@ async def redis_error_handler(request: Request, exc: RedisError):
 
 @app.get("/health")
 async def health():
+
     await client.ping()
 
     return {
@@ -176,21 +194,39 @@ async def submit_search(request: SearchRequest):
         "papers": []
     }
 
-    # Store the job and publish the request together.
-    async with client.pipeline() as pipe:
+    message = {
+        "request_id": request_id,
+        "query": query
+    }
+
+    # Store the pending job before publishing the request.
+    async with client.pipeline(transaction=True) as pipe:
+
         pipe.set(
             job_key(request_id),
             json.dumps(job)
         )
 
-        pipe.xadd(REQUEST_STREAM, {
-            "request_id": request_id,
-            "query": query
-        })
+        pipe.publish(
+            REQUEST_CHANNEL,
+            json.dumps(message)
+        )
 
-        await pipe.execute()
+        _, subscribers = await pipe.execute()
 
-    logger.info("[API] Submitted request %s", request_id)
+    if subscribers == 0:
+
+        await client.delete(job_key(request_id))
+
+        raise HTTPException(
+            status_code=503,
+            detail="Search Service is unavailable"
+        )
+
+    logger.info(
+        "[API] Submitted request %s",
+        request_id
+    )
 
     return {
         "request_id": request_id,

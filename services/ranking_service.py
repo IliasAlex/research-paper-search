@@ -1,5 +1,7 @@
+
 import json
 import re
+
 import redis
 
 client = redis.Redis(
@@ -8,15 +10,11 @@ client = redis.Redis(
     decode_responses=True
 )
 
-INPUT_STREAM = "papers:retrieved"
-OUTPUT_STREAM = "papers:ranked"
-
-GROUP = "ranking-workers"
-CONSUMER = "ranking-worker-1"
+INPUT_CHANNEL = "papers:retrieved"
+OUTPUT_CHANNEL = "papers:ranked"
 
 
 def calculate_score(query, paper):
-    # Convert text into lowercase words
     query_words = set(
         re.findall(r"\w+", query.lower())
     )
@@ -32,7 +30,6 @@ def calculate_score(query, paper):
     if not query_words:
         return 0.0
 
-    # Give title matches more importance
     title_matches = len(query_words & title_words)
     abstract_matches = len(query_words & abstract_words)
 
@@ -56,51 +53,69 @@ def rank_papers(query, papers):
     )
 
 
-# Create consumer group
-try:
-    client.xgroup_create(
-        INPUT_STREAM,
-        GROUP,
-        id="0",
-        mkstream=True
-    )
-except redis.exceptions.ResponseError as e:
-    if "BUSYGROUP" not in str(e):
-        raise
+def main():
 
-print("[RANKING] Service started. Waiting for papers...")
+    client.ping()
 
-while True:
-    events = client.xreadgroup(
-        GROUP,
-        CONSUMER,
-        {INPUT_STREAM: ">"},
-        count=1,
-        block=5000
-    )
+    try:
+        with client.pubsub() as pubsub:
 
-    for stream, messages in events:
-        for message_id, data in messages:
-            try:
-                request_id = data["request_id"]
-                query = data["query"]
-                papers = json.loads(data["papers"])
+            pubsub.subscribe(INPUT_CHANNEL)
 
-                print(f"[RANKING] Processing: {query}")
+            for message in pubsub.listen():
 
-                ranked_papers = rank_papers(query, papers)
+                if message["type"] == "subscribe":
+                    print(
+                        f"[RANKING] Subscribed to {INPUT_CHANNEL}",
+                        flush=True
+                    )
+                    continue
 
-                # Publish ranked results
-                client.xadd(OUTPUT_STREAM, {
-                    "request_id": request_id,
-                    "query": query,
-                    "papers": json.dumps(ranked_papers)
-                })
+                if message["type"] != "message":
+                    continue
 
-                # Acknowledge after successful publishing
-                client.xack(INPUT_STREAM, GROUP, message_id)
+                try:
+                    data = json.loads(message["data"])
 
-                print("[RANKING] Ranked papers published.")
+                    request_id = data["request_id"]
+                    query = data["query"]
+                    papers = data["papers"]
 
-            except Exception as e:
-                print(f"[RANKING] Error: {e}")
+                    print(f"[RANKING] Processing query: {query}")
+                    print(f"[RANKING] Request ID: {request_id}")
+
+                    ranked_papers = rank_papers(query, papers)
+
+                    result = {
+                        "request_id": request_id,
+                        "query": query,
+                        "papers": ranked_papers
+                    }
+
+                    subscribers = client.publish(
+                        OUTPUT_CHANNEL,
+                        json.dumps(result)
+                    )
+
+                    print(
+                        f"[RANKING] Published {len(ranked_papers)} "
+                        f"ranked papers to {OUTPUT_CHANNEL}"
+                    )
+
+                    print(f"[RANKING] Subscribers: {subscribers}")
+
+                    if subscribers == 0:
+                        print("[RANKING] Warning: No active subscribers")
+
+                except (KeyError, ValueError, TypeError) as e:
+                    print(f"[RANKING] Invalid message: {e}")
+
+    except KeyboardInterrupt:
+        print("\n[RANKING] Service stopped.")
+
+    finally:
+        client.close()
+
+
+if __name__ == "__main__":
+    main()
