@@ -1,3 +1,4 @@
+
 import json
 
 import redis
@@ -8,72 +9,94 @@ client = redis.Redis(
     decode_responses=True
 )
 
-REQUEST_STREAM = "papers:search_requests"
-RESULT_STREAM = "papers:retrieved"
-GROUP = "search-workers"
-CONSUMER = "search-worker-1"
+INPUT_CHANNEL = "papers:search_requests"
+OUTPUT_CHANNEL = "papers:retrieved"
 
-# Create consumer group if it does not exist.
-try:
-    client.xgroup_create(
-        REQUEST_STREAM,
-        GROUP,
-        id="0",
-        mkstream=True
-    )
-except redis.exceptions.ResponseError as e:
-    if "BUSYGROUP" not in str(e):
-        raise
 
-print("[SEARCH] Service started. Waiting for requests...")
+def search_papers(query):
+    """Return dummy research papers."""
 
-while True:
-    events = client.xreadgroup(
-        GROUP,
-        CONSUMER,
-        {REQUEST_STREAM: ">"},
-        count=1,
-        block=5000
-    )
+    return [
+        {
+            "id": "paper-001",
+            "title": "Cell segmentation in Microscopy Images",
+            "abstract": "A comprehensive study on cell segmentation techniques."
+        },
+        {
+            "id": "paper-002",
+            "title": "Audio Enhancement using Deep Learning",
+            "abstract": "Exploring deep learning methods for audio signal enhancement."
+        },
+        {
+            "id": "paper-003",
+            "title": "Energy-aware Image Processing",
+            "abstract": "Techniques for reducing energy consumption in image processing tasks."
+        }
+    ]
 
-    for stream, messages in events:
-        for message_id, data in messages:
-            request_id = data["request_id"]
-            query = data["query"]
 
-            print(f"[SEARCH] Received query: {query}")
+def main():
 
-            # Dummy research papers
-            papers = [
-                {
-                    "id": "paper-001",
-                    "title": "Cell segmentation in Microscopy Images",
-                    "abstract": "A comprehensive study on cell segmentation techniques."
-                },
-                {
-                    "id": "paper-002",
-                    "title": "Audio Enhancement using Deep Learning",
-                    "abstract": "Exploring deep learning methods for audio signal enhancement."
-                },
-                {
-                    "id": "paper-003",
-                    "title": "Energy-aware Image Processing",
-                    "abstract": "Techniques for reducing energy consumption in image processing tasks."
-                }
-            ]
+    client.ping()
 
-            # Publish results
-            client.xadd(RESULT_STREAM, {
-                "request_id": request_id,
-                "query": query,
-                "papers": json.dumps(papers)
-            })
+    try:
+        with client.pubsub() as pubsub:
 
-            # Acknowledge successful processing
-            client.xack(
-                REQUEST_STREAM,
-                GROUP,
-                message_id
-            )
+            pubsub.subscribe(INPUT_CHANNEL)
 
-            print("[SEARCH] Published 3 papers to Redis.")
+            for message in pubsub.listen():
+
+                if message["type"] == "subscribe":
+                    print(
+                        f"[SEARCH] Subscribed to {INPUT_CHANNEL}",
+                        flush=True
+                    )
+                    continue
+
+                if message["type"] != "message":
+                    continue
+
+                try:
+                    data = json.loads(message["data"])
+
+                    request_id = data["request_id"]
+                    query = data["query"]
+
+                    print(f"[SEARCH] Received query: {query}")
+                    print(f"[SEARCH] Request ID: {request_id}")
+
+                    papers = search_papers(query)
+
+                    result = {
+                        "request_id": request_id,
+                        "query": query,
+                        "papers": papers
+                    }
+
+                    subscribers = client.publish(
+                        OUTPUT_CHANNEL,
+                        json.dumps(result)
+                    )
+
+                    print(
+                        f"[SEARCH] Published {len(papers)} papers "
+                        f"to {OUTPUT_CHANNEL}"
+                    )
+
+                    print(f"[SEARCH] Subscribers: {subscribers}")
+
+                    if subscribers == 0:
+                        print("[SEARCH] Warning: No active subscribers")
+
+                except (KeyError, ValueError, TypeError) as e:
+                    print(f"[SEARCH] Invalid message: {e}")
+
+    except KeyboardInterrupt:
+        print("\n[SEARCH] Service stopped.")
+
+    finally:
+        client.close()
+
+
+if __name__ == "__main__":
+    main()
