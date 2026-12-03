@@ -16,7 +16,7 @@ client = redis.Redis(
 REQUEST_CHANNEL = "papers:search_requests"
 RESULT_CHANNEL = "papers:completed"
 
-TIMEOUT = 30
+TIMEOUT = int(os.getenv("QUERY_TIMEOUT", "120"))
 
 
 def main():
@@ -90,10 +90,31 @@ def main():
                     if data["request_id"] != request_id:
                         continue
 
+                    status = data.get("status", "completed")
+
+                    if status == "failed":
+
+                        print(
+                            f"\n[QUERY] Search failed: {data['error']}"
+                        )
+
+                        return
+
+                    if status != "completed":
+                        raise ValueError("Invalid result status")
+
                     papers = data["papers"]
 
-                    print("\n[QUERY] Received papers:")
-                    print(json.dumps(papers, indent=4))
+                    if not isinstance(papers, list):
+                        raise ValueError("Invalid paper list")
+
+                    print(f"\n[QUERY] Received {len(papers)} papers:")
+
+                    print(json.dumps(
+                        papers,
+                        indent=4,
+                        ensure_ascii=False
+                    ))
 
                     return
 

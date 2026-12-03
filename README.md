@@ -192,3 +192,48 @@ The project uses arXiv as the initial academic paper provider.
 
 The integration of real research paper retrieval is part of
 Milestone 3.
+
+## Academic Paper Retrieval
+
+The Search Service retrieves real research papers from
+arXiv through a dedicated provider module.
+
+Each search retrieves up to 20 research papers, including
+titles, abstracts, authors, submission dates, categories,
+DOIs when available, and links to the original papers.
+
+The retrieved papers are ranked, summarized, and stored
+in MongoDB through the existing distributed processing
+pipeline.
+
+### Documentation
+
+- [Academic API Selection](docs/api_selection.md)
+- [Common Research Paper Schema](docs/paper_schema.md)
+- [arXiv Integration](docs/arxiv_integration.md)
+
+### Automated Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+### Example CLI Search
+
+```bash
+python -m services.query_service "distributed systems"
+```
+
+### Example REST API Search
+
+```bash
+curl -X POST http://127.0.0.1/search \
+  -H "Content-Type: application/json" \
+  -d '{"query":"distributed systems"}'
+```
+
+Retrieve the results using the returned request ID:
+
+```bash
+curl http://127.0.0.1/search/REQUEST_ID
+```

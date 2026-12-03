@@ -43,10 +43,12 @@ class SearchRequest(BaseModel):
 
 
 async def consume_results(pubsub):
-    """Receive completed results and store them in MongoDB."""
+    """Receive final results and store them in MongoDB."""
 
     while True:
+
         try:
+
             message = await pubsub.get_message(
                 ignore_subscribe_messages=True,
                 timeout=1.0
@@ -59,10 +61,13 @@ async def consume_results(pubsub):
                 continue
 
             try:
+
                 data = json.loads(message["data"])
 
                 request_id = data["request_id"]
                 papers = data["papers"]
+
+                status = data.get("status", "completed")
 
                 if not isinstance(request_id, str):
                     raise ValueError("Invalid request ID")
@@ -70,32 +75,61 @@ async def consume_results(pubsub):
                 if not isinstance(papers, list):
                     raise ValueError("Invalid paper list")
 
-                # Update the corresponding MongoDB document.
-                updated = await complete_job(
-                    request_id,
-                    papers
-                )
+                if status == "failed":
+
+                    error = data["error"]
+
+                    if not isinstance(error, str) or not error.strip():
+                        raise ValueError("Invalid error message")
+
+                    if papers:
+                        raise ValueError(
+                            "Failed result cannot contain papers"
+                        )
+
+                    updated = await fail_job(
+                        request_id,
+                        error
+                    )
+
+                elif status == "completed":
+
+                    updated = await complete_job(
+                        request_id,
+                        papers
+                    )
+
+                else:
+
+                    raise ValueError(
+                        f"Invalid result status: {status}"
+                    )
 
                 # CLI requests are not stored in MongoDB.
+                # Already finalized jobs are also ignored.
                 if not updated:
                     continue
 
                 logger.info(
-                    "[API] Completed request %s",
-                    request_id
+                    "[API] Finalized request %s with status %s",
+                    request_id,
+                    status
                 )
 
             except (KeyError, ValueError, TypeError):
+
                 logger.exception(
                     "[API] Invalid result message"
                 )
 
             except PyMongoError:
+
                 logger.exception(
-                    "[API] Failed to persist completed result"
+                    "[API] Failed to persist final result"
                 )
 
         except RedisError:
+
             logger.exception(
                 "[API] Redis communication error"
             )

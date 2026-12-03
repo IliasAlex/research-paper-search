@@ -98,12 +98,15 @@ async def create_job(request_id, query):
 
 
 async def complete_job(request_id, papers):
-    """Update a search request with completed results."""
+    """Update a pending search request with completed results."""
 
     collection = get_collection()
 
     result = await collection.update_one(
-        {"request_id": request_id},
+        {
+            "request_id": request_id,
+            "status": "pending"
+        },
         {
             "$set": {
                 "status": "completed",
