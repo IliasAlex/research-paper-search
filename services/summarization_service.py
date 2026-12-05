@@ -15,19 +15,14 @@ OUTPUT_CHANNEL = "papers:completed"
 
 
 def summarize_paper(paper):
-    """Generate a simple summary from the abstract."""
+    """Return the original abstract without truncation."""
 
     abstract = paper.get("abstract", "")
 
-    if not abstract:
+    if not isinstance(abstract, str) or not abstract.strip():
         return "No abstract available."
 
-    words = abstract.split()
-
-    if len(words) <= 30:
-        return abstract
-
-    return " ".join(words[:30]) + "..."
+    return abstract
 
 
 def summarize_papers(papers):
