@@ -1,8 +1,9 @@
 import os
 import json
-import re
 
 import redis
+
+from ranking.bm25 import rank_papers
 
 client = redis.Redis(
     host=os.getenv("REDIS_HOST", "127.0.0.1"),
@@ -13,45 +14,6 @@ client = redis.Redis(
 
 INPUT_CHANNEL = "papers:retrieved"
 OUTPUT_CHANNEL = "papers:ranked"
-
-
-def calculate_score(query, paper):
-    query_words = set(
-        re.findall(r"\w+", query.lower())
-    )
-
-    title_words = set(
-        re.findall(r"\w+", paper["title"].lower())
-    )
-
-    abstract_words = set(
-        re.findall(r"\w+", paper["abstract"].lower())
-    )
-
-    if not query_words:
-        return 0.0
-
-    title_matches = len(query_words & title_words)
-    abstract_matches = len(query_words & abstract_words)
-
-    score = (
-        2 * title_matches + abstract_matches
-    ) / (3 * len(query_words))
-
-    return round(score, 4)
-
-
-def rank_papers(query, papers):
-    for paper in papers:
-        paper["relevance_score"] = calculate_score(
-            query, paper
-        )
-
-    return sorted(
-        papers,
-        key=lambda p: p["relevance_score"],
-        reverse=True
-    )
 
 
 def main():
