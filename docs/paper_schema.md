@@ -81,16 +81,26 @@ The Query Service stores completed paper documents in MongoDB and returns them t
 - Paper identifiers must be prefixed with the source name.
 - arXiv version suffixes are removed from stable identifiers.
 - Version-specific paper and PDF links may be preserved.
-- Titles and abstracts must have normalized whitespace.
+- Titles and abstracts use Unicode NFC and whitespace normalization.
 - Dates use the YYYY-MM-DD format.
+- DOI resolver prefixes are removed.
+- DOI ASCII letters are normalized to lowercase.
+- Invalid or missing DOIs are represented using null.
+- Duplicate authors and categories are removed.
 - Missing optional scalar metadata is represented using null.
 - Missing lists are represented using empty lists.
 - Missing abstracts are represented using an empty string.
 - Papers without valid identifiers or titles are excluded.
-- Duplicate papers must not appear in the final retrieved paper list.
-- Duplicate arXiv versions are identified using their stable paper identifiers.
+- Duplicate papers are removed using stable identifiers and normalized DOIs.
+- The highest available arXiv version is retained.
+- Original retrieval order is preserved during deduplication.
 
-For arXiv records, the published field represents the initial arXiv submission date, not necessarily the date of peer-reviewed publication.
+For arXiv records, the published field represents the initial
+arXiv submission date, not necessarily the date of peer-reviewed
+publication.
+
+For additional implementation details, see
+[Metadata Normalization and Deduplication](metadata_normalization.md).
 
 ## Redis Message Format
 

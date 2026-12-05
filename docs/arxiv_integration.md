@@ -206,7 +206,8 @@ test rather than a comprehensive performance evaluation.
 - Only arXiv is currently supported.
 - The search strategy uses exact-phrase matching.
 - Citation counts are not available.
-- Comprehensive metadata deduplication is not yet implemented.
+- Metadata deduplication is limited to individual search responses.
+- Duplicate records across historical search jobs are not removed.
 - API responses are not cached.
 - Automatic API retries are not implemented.
 - The API rate limiter operates within a single process.
