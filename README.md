@@ -259,3 +259,17 @@ python -m services.ranking_service
 
 For implementation details and evaluation results, see
 [Research Paper Ranking](docs/ranking.md).
+
+## Pipeline Integration Testing
+
+The complete research paper processing pipeline has been
+tested using real arXiv research papers.
+
+Testing includes asynchronous request processing,
+concurrent searches, input validation, failure propagation,
+metadata preservation, and MongoDB persistence.
+
+All 67 automated regression tests passed.
+
+For detailed integration results, see
+[Pipeline Integration Testing](docs/pipeline_integration.md).
