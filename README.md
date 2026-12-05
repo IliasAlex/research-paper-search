@@ -238,3 +238,24 @@ Retrieve the results using the returned request ID:
 ```bash
 curl http://127.0.0.1/search/REQUEST_ID
 ```
+
+## Research Paper Ranking
+
+The Ranking Service uses a field-weighted BM25-style
+algorithm to calculate research paper relevance.
+
+The algorithm considers term frequency, inverse document
+frequency, document length, and separate title and abstract
+weights.
+
+The ranked papers retain their original metadata and are
+forwarded to the Summarization Service through Redis.
+
+Start the Ranking Service from the repository root:
+
+```bash
+python -m services.ranking_service
+```
+
+For implementation details and evaluation results, see
+[Research Paper Ranking](docs/ranking.md).
